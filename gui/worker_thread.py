@@ -992,6 +992,15 @@ class FunctionWorker(QThread):
         """処理の中断を要求（fn が is_cancelled を確認する場合のみ途中中断できる）"""
         self._is_cancelled = True
 
+    def _release_inputs(self) -> None:
+        """
+        処理が終わったら、渡された引数を手放す。画面はこのワーカーを次の処理まで持ち続けるので、
+        手放さないと、点群の座標（5,490 万点で 1.3GB）などが、別のファイルを開いたあとも残る
+        """
+        self._args = ()
+        self._kwargs = {}
+        self._fn = None
+
     @property
     def is_cancelled(self) -> bool:
         return self._is_cancelled
@@ -1013,12 +1022,15 @@ class FunctionWorker(QThread):
                 kwargs["progress_callback"] = _cb
 
             result = self._fn(*self._args, **kwargs)
+            self._release_inputs()
             if self._is_cancelled:
                 self.cancelled.emit()
                 return
             self.finished_success.emit(result)
         except InterruptedError:
+            self._release_inputs()
             self.cancelled.emit()
         except Exception as e:
             log_exception(f"FunctionWorker({getattr(self._fn, '__name__', 'fn')}) でエラー: {e}")
+            self._release_inputs()
             self.finished_error.emit(str(e))

@@ -21,6 +21,7 @@
 from dataclasses import dataclass
 from typing import Optional
 
+import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -40,6 +41,9 @@ class LoadLimit:
     max_points: Optional[int]   # FileLoadWorker へ渡す読み込み上限（None = 全点）
     cancelled: bool = False     # 利用者が「やめる」を選んだ
     note: str = ""              # 上限を設定から変えたときの説明
+    # いま開いている点群を、読み込みを始める前に手放す（合わせるとメモリに収まらない見込みのとき）。
+    # 手放さないと、読み込みが終わるまで 2 つぶんのメモリを使う。手放すと、読み込みを中止しても前の点群には戻らない
+    release_previous: bool = False
 
 
 def format_points(n: int) -> str:
@@ -117,6 +121,56 @@ def describe_check(chk: LoadCheck, setting_text: str) -> str:
     return "\n".join(lines)
 
 
+def held_cloud_bytes(win) -> int:
+    """いま開いている点群が使っているメモリの見込み（ビューアとスキャンが持つ配列の大きさの合計。同じ配列は 1 回だけ数える）"""
+    seen = set()
+    total = 0
+
+    def add(arr) -> None:
+        nonlocal total
+        if not isinstance(arr, np.ndarray):
+            return
+        base = arr
+        while isinstance(base.base, np.ndarray):
+            base = base.base
+        if id(base) in seen:
+            return
+        seen.add(id(base))
+        total += int(base.nbytes)
+
+    viewer = getattr(win, "viewer", None)
+    if viewer is not None and getattr(viewer, "points_raw", None) is not None:
+        for value in list(vars(viewer).values()):
+            add(value)
+    for s in getattr(win, "current_scans", None) or []:
+        add(getattr(s, "points", None))
+        for d in (getattr(s, "raw_fields", None), getattr(s, "raw_unscaled_fields", None)):
+            for value in (d or {}).values():
+                add(value)
+    return total
+
+
+def release_previous_cloud(win, note: str = "") -> None:
+    """
+    いま開いている点群を手放す（次の読み込みを始める直前に呼ぶ。未保存の確認は済んでいること）。
+    ビューア・スキャン・元に戻す履歴・裏の処理の控えを空にして、メモリを返す
+    """
+    import gc
+
+    try:
+        win.viewer.set_point_cloud(None)
+    except Exception as e:
+        log_warning(f"前の点群を閉じられませんでした（読み込みは続けます）: {e!r}")
+    win.current_scans = []
+    for name in ("undo_stack", "layer_undo_stack", "layer_redo_stack"):
+        stack = getattr(win, name, None)
+        if stack is not None:
+            stack.clear()
+    gc.collect()
+    if note:
+        _append_log(win, note)
+
+
 def resolve_load_limit(win, file_path: str) -> LoadLimit:
     """
     読み込みを始める前に呼ぶ。設定とメモリから読み込み上限を決める。
@@ -155,6 +209,15 @@ def resolve_load_limit(win, file_path: str) -> LoadLimit:
     )
     if chk.ok:
         log_info(f"読み込み前のメモリの確認: {summary}")
+        held = held_cloud_bytes(win)
+        if held > 0 and plan.need_bytes + held > chk.limit_bytes:
+            note = (
+                f"いま開いている点群（約 {format_bytes(held)}）を、読み込みの前に閉じます"
+                f"（新しい点群 約 {format_bytes(plan.need_bytes)} と合わせると、使える 約 {format_bytes(chk.limit_bytes)} を超えるため。"
+                "読み込みを中止しても、前の点群には戻りません）"
+            )
+            log_info(f"読み込み前のメモリの確認: {note}")
+            return LoadLimit(requested, note=note, release_previous=True)
         return LoadLimit(requested)
 
     rec = int(chk.recommended_points or 0)

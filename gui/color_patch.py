@@ -165,6 +165,27 @@ class ColorPatchMixin:
         self._colored_selection = new
         self._patch_display_colors(np.concatenate([old, new]) if len(old) and len(new) else (old if len(old) else new))
 
+    def move_selection_to_noise(self) -> int:
+        """
+        選んでいる点をノイズのレイヤーへ移し、選択を外す。移した点の数を返す。
+        move_indices_to_noise(選択) のあとに clear_selection() を呼ぶのと同じ結果だが、色の作り直しは 1 回で済む
+        （別々に呼ぶと、移した点の色を作り直して黄色に塗り直し、選択を外すときにもう一度作り直していた。2026-12-18）
+        """
+        sel = self._valid_selection()
+        if len(sel) == 0:
+            return 0
+        painted = self._colored_selection
+        self.selected_indices = np.empty(0, dtype=np.int64)
+        self._colored_selection = np.empty(0, dtype=np.int64)   # 移すときの色の作り直しで、黄色に塗り直させない
+        moved = self.move_indices_to_layer(sel, self.LAYER_NOISE, respect_lock=True)
+        if moved != len(sel) or len(painted) != len(sel):
+            # 移らなかった点がある（ロック中のレイヤーの点など）。黄色のまま残さないよう、塗ってあった点の色を作り直す
+            n = len(self.points_centered)
+            self._colored_selection = painted[painted < n]
+            self._sync_selection_colors()
+            self.update()
+        return int(moved)
+
     def _recolor_indices(self, indices: np.ndarray) -> None:
         """
         レイヤーを移した点（indices）の色を作り直す。表示用の配列は、呼び出し側が作り直す（_update_display_arrays）。

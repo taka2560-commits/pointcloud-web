@@ -77,7 +77,7 @@ from gui.layer_history import LayerUndoHistory, LayerState
 from gui.gl_viewer import PointCloudViewer, LayerInfo
 from gui.design_tokens import THEME_CHOICES
 from gui.styles import DARK_THEME_QSS, get_theme_qss
-from gui.load_guard import resolve_load_limit
+from gui.load_guard import release_previous_cloud, resolve_load_limit
 from gui.overlay_edit import apply_marks_to_save_worker, erase_message
 from gui.noise_palette import legend_text as noise_legend_text
 from gui.system_tools import confirm_lod_build, confirm_save_free_space, install_system_tools, window_title_with_build
@@ -4934,6 +4934,9 @@ class MainWindow(QMainWindow):
         load_limit = resolve_load_limit(self, file_path)
         if load_limit.cancelled:
             return False
+        if load_limit.release_previous:
+            # 前の点群と合わせるとメモリに収まらない見込みのときだけ、前を先に閉じる（gui/load_guard.py）
+            release_previous_cloud(self, load_limit.note)
         self._last_loaded_input_path = file_path
         is_dir = os.path.isdir(file_path)
         fname = os.path.basename(os.path.normpath(file_path))
@@ -5676,7 +5679,7 @@ class MainWindow(QMainWindow):
         n_ov = self.viewer.erase_overlay_selection()   # 本体の選択を入れ替える前に消す（入れ替えると、重ね描きの選択は無効になる）
         # ノイズレイヤーへ移動
         if del_count > 0:
-            self.viewer.move_indices_to_noise(selected_idx)
+            self.viewer.move_selection_to_noise()   # 移して、選択を外す（色の作り直しは 1 回。gui/color_patch.py）
         self._clear_selection()
 
         what = erase_message(del_count, n_ov)

@@ -118,6 +118,66 @@ class SelectionCullMixin:
         lo, hi = self._block_boxes()
         return blocks_near_screen_box(lo, hi, self._mvp_matrix(), width, height, min_x, max_x, min_y, max_y)
 
+    # ---------------------------------------------------------------- 表示している点（計測のクリック）
+    # 表示用の配列の区画の箱: (display_points への弱い参照, 最小, 最大)。配列が替われば作り直す。
+    # 部分更新（gui/display_patch.py）で中身が書き換わった区画は、_display_boxes_touch で作り直す
+    _display_boxes = None
+
+    def _display_block_boxes(self):
+        dp = self.display_points
+        cache = self._display_boxes
+        if cache is not None and cache[0]() is dp and len(cache[1]) == (len(dp) + CULL_BLOCK - 1) // CULL_BLOCK:
+            return cache[1], cache[2]
+        lo, hi = block_boxes_of(dp, CULL_BLOCK)
+        self._display_boxes = (weakref.ref(dp), lo, hi)
+        return lo, hi
+
+    def _display_boxes_touch(self, positions) -> None:
+        """表示用の配列の positions の枠を書き換えたあとに呼ぶ。その枠を含む区画の箱だけを作り直す"""
+        cache = self._display_boxes
+        dp = self.display_points
+        if cache is None:
+            return
+        if dp is None or cache[0]() is not dp:
+            self._display_boxes = None
+            return
+        blocks = np.unique(np.asarray(positions, dtype=np.int64) // CULL_BLOCK)
+        if len(blocks) * 8 > len(cache[1]):
+            self._display_boxes = None           # 多くの区画が変わったなら、次に使うときに全部を作り直す
+            return
+        lo, hi = cache[1], cache[2]
+        for b in blocks:
+            part = dp[int(b) * CULL_BLOCK:(int(b) + 1) * CULL_BLOCK]
+            if len(part) and b < len(lo):
+                lo[b] = part.min(axis=0)
+                hi[b] = part.max(axis=0)
+
+    def _display_candidates_near(self, min_x: float, max_x: float, min_y: float, max_y: float):
+        """
+        表示している点のうち、画面上の四角の中に映りうる点の、表示用の配列の中での位置（昇順）。
+        四角の中の点は、必ず入っている。ふるわない（全部を調べる）ときは None
+        （点が少ない・ふるえない・残る区画が多い）。計測のクリックが使う
+        """
+        dp = self.display_points
+        n = len(dp) if dp is not None else 0
+        if n < CULL_MIN_POINTS:
+            return None
+        width, height = float(self.width()), float(self.height())
+        if width <= 0 or height <= 0:
+            return None
+        lo, hi = self._display_block_boxes()
+        alive = blocks_near_screen_box(lo, hi, self._mvp_matrix(), width, height, min_x, max_x, min_y, max_y)
+        if alive is None or np.count_nonzero(alive) > CULL_SKIP_FRACTION * len(alive):
+            return None
+        blocks = np.flatnonzero(alive)
+        if len(blocks) == 0:
+            return np.empty(0, dtype=np.int64)
+        breaks = np.flatnonzero(np.diff(blocks) != 1) + 1
+        return np.concatenate([
+            np.arange(int(run[0]) * CULL_BLOCK, min(n, (int(run[-1]) + 1) * CULL_BLOCK), dtype=np.int64)
+            for run in np.split(blocks, breaks)
+        ])
+
     def _selection_candidates(self, min_x: float, max_x: float, min_y: float, max_y: float):
         """
         画面上の四角の中に映りうる、選べる点の番号（昇順）。四角の中の選べる点は、必ず入っている（外の点も混じる）。
