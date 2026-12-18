@@ -264,6 +264,7 @@ class DisplayPatchMixin:
     # ---------------------------------------------------------------- GPU への転送（点の VBO）
     def _queue_point_upload(self, positions: np.ndarray) -> None:
         """表示用の配列の中で点が変わった位置（positions）を含む区画を、次の描画で GPU へ送り直すように覚える"""
+        self._display_boxes_touch(positions)     # 計測のクリックのための区画の箱も、合わせる（gui/select_cull.py）
         if self._vbo_points_dirty:
             return                               # まるごと送り直す予定なら、覚えなくてよい
         self._point_patch = queue_blocks(self._point_patch, len(self.display_points), positions)

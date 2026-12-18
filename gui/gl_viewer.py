@@ -3675,7 +3675,13 @@ class PointCloudViewer(ColorPatchMixin, DisplayPatchMixin, SelectionCullMixin, O
         if self.display_points is None or len(self.display_points) == 0:
             return None
 
-        pts = self.display_points
+        # クリックの近くに映りうる区画の点だけを調べる（拾う点は、全部を調べたときと同じ。gui/select_cull.py）
+        sub = self._display_candidates_near(
+            click_pos.x() - max_px, click_pos.x() + max_px, click_pos.y() - max_px, click_pos.y() + max_px
+        )
+        pts = self.display_points if sub is None else self.display_points[sub]
+        if len(pts) == 0:
+            return None
         scr_x, scr_y, valid_z = self._project_to_screen(pts)
         dists_sq = (scr_x - click_pos.x()) ** 2 + (scr_y - click_pos.y()) ** 2
         cand = np.where(valid_z & (dists_sq <= float(max_px) ** 2))[0]
@@ -3691,6 +3697,8 @@ class PointCloudViewer(ColorPatchMixin, DisplayPatchMixin, SelectionCullMixin, O
         best_idx = int(cand[best_pos])
         self.last_pick_px = float(cand_d[best_pos])
         best_centered = pts[best_idx]
+        if sub is not None:
+            best_idx = int(sub[best_idx])        # 表示用の配列の中での位置へ戻す
         return best_centered, self._display_point_world(best_idx, best_centered)
 
     def _view_depth(self, pts_centered: np.ndarray) -> np.ndarray:
